@@ -48,7 +48,7 @@
           <strong id="activeModeName">康威生命游戏</strong>
           <span id="activeModeEnglish">Game of Life</span>
         </div>
-        <div class="brush-tools"><div class="brush-palette" id="brushPalette" role="group" aria-label="场地笔刷"></div><button class="line-draw-button toggle-button" id="lineDrawButton" type="button" aria-pressed="false">绘制直线</button></div>
+        <div class="brush-tools"><div class="brush-palette" id="brushPalette" role="group" aria-label="场地笔刷"></div><button class="line-draw-button toggle-button" id="lineDrawButton" type="button" aria-pressed="false" aria-keyshortcuts="0">绘制直线</button></div>
         <button class="mode-switch-button" id="modeSwitchButton" type="button">切换模式</button>
       </header>
     <section class="stage-shell" aria-label="游戏工作区">
@@ -189,7 +189,7 @@
         </div>
         <button class="icon-button" id="closeEditorButton" type="button" aria-label="关闭编辑器">×</button>
       </div>
-      <div class="brush-tools editor-brush-palette"><div class="brush-palette" id="editorBrushPalette" role="group" aria-label="形状笔刷"></div><button class="line-draw-button toggle-button" id="editorLineDrawButton" type="button" aria-pressed="false">绘制直线</button></div>
+      <div class="brush-tools editor-brush-palette"><div class="brush-palette" id="editorBrushPalette" role="group" aria-label="形状笔刷"></div><button class="line-draw-button toggle-button" id="editorLineDrawButton" type="button" aria-pressed="false" aria-keyshortcuts="0">绘制直线</button></div>
       <div class="editor-stage">
         <canvas id="editorCanvas" width="1200" height="750" aria-label="自定义形状编辑画布"></canvas>
       </div>
@@ -292,16 +292,16 @@
     </div>
   </div>
 
-  <div class="modal" id="historyDisableModal" role="dialog" aria-modal="true" aria-labelledby="historyDisableTitle" aria-describedby="historyDisableMessage">
-    <div class="settings-panel">
+  <dialog class="history-confirm" id="historyDisableModal" aria-labelledby="historyDisableTitle" aria-describedby="historyDisableMessage">
+    <div class="history-confirm-content">
       <h2 id="historyDisableTitle">关闭历史记录？</h2>
-      <p id="historyDisableMessage">关闭后将清空当前全部历史并释放快照内存，无法再倒退或导出这段回放。当前场地保留；下次开启将从当前场地重新记录。需要保留时请先取消并导出回放。</p>
-      <div class="editor-actions"><span></span><div class="right-actions">
-        <button id="cancelHistoryDisableButton" type="button">取消</button>
+      <p id="historyDisableMessage">关闭后将清空当前历史并释放内存。当前场地保留。</p>
+      <div class="right-actions">
+        <button id="cancelHistoryDisableButton" type="button" autofocus>取消</button>
         <button id="confirmHistoryDisableButton" class="danger-button" type="button">清空历史并关闭</button>
-      </div></div>
+      </div>
     </div>
-  </div>
+  </dialog>
 
   <div class="modal" id="replayConfirmModal" role="dialog" aria-modal="true" aria-labelledby="replayConfirmTitle">
     <div class="settings-panel">
@@ -311,30 +311,6 @@
         <button id="cancelReplayButton" type="button">取消</button>
         <button id="confirmReplayButton" class="danger-button" type="button">替换并导入</button>
       </div></div>
-    </div>
-  </div>
-
-  <div class="modal" id="renameModal" role="dialog" aria-modal="true" aria-labelledby="renameTitle">
-    <div class="settings-panel rename-panel">
-      <div class="editor-head">
-        <div>
-          <h2 id="renameTitle">重命名形状</h2>
-          <p>名称最多 16 个字符，保存后会立即生效并写入本地存储。</p>
-        </div>
-        <button class="icon-button" id="closeRenameButton" type="button" aria-label="关闭重命名">×</button>
-      </div>
-      <label class="rename-field">
-        <span>形状名称</span>
-        <input id="renameInput" type="text" maxlength="16" autocomplete="off" spellcheck="false" aria-describedby="renameError">
-      </label>
-      <p class="rename-error" id="renameError" role="alert"></p>
-      <div class="editor-actions">
-        <span></span>
-        <div class="right-actions">
-          <button id="cancelRenameButton" type="button">取消</button>
-          <button id="saveRenameButton" class="toggle-button is-active" type="button">保存名称</button>
-        </div>
-      </div>
     </div>
   </div>
 

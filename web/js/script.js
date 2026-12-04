@@ -76,7 +76,7 @@
     customPresets: [],
     presetTransforms: Object.create(null),
     presetExportBusy: false,
-    renamingPresetId: null,
+    presetRename: null,
     presetMenu: null,
     presetMenuButton: null,
     presetDrag: null,
@@ -204,12 +204,6 @@
     exportPresetsButton: document.getElementById('exportPresetsButton'),
     importPresetsButton: document.getElementById('importPresetsButton'),
     importPresetsInput: document.getElementById('importPresetsInput'),
-    renameModal: document.getElementById('renameModal'),
-    closeRenameButton: document.getElementById('closeRenameButton'),
-    cancelRenameButton: document.getElementById('cancelRenameButton'),
-    saveRenameButton: document.getElementById('saveRenameButton'),
-    renameInput: document.getElementById('renameInput'),
-    renameError: document.getElementById('renameError'),
     toast: document.getElementById('toast')
   };
 
@@ -218,7 +212,7 @@
   const themeTools = globalThis.CONWAY_THEME.create({ els });
 
   function modalOpen() {
-    return state.replayIoBusy || state.historyDisablePending || state.modeSwitchPending || [els.mutationModal, els.renameModal, els.shapeManagerModal, els.editorModal,
+    return state.replayIoBusy || state.historyDisablePending || state.modeSwitchPending || [els.mutationModal, els.shapeManagerModal, els.editorModal,
       els.replayConfirmModal].some((modal) => modal.classList.contains('is-open'));
   }
 
@@ -434,6 +428,9 @@
       observer.observe(editorCanvas.parentElement);
     }
     document.addEventListener('keydown', handleKeydown);
+    document.addEventListener('pointerdown', (event) => {
+      if (state.presetRename && !state.presetRename.card.contains(event.target)) closePresetRename(false);
+    }, true);
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { cancelRegionSelection(); closePresetActionMenu(); }
       if (!state.modeId && !document.hidden) startPreviewAnimation();
@@ -447,7 +444,11 @@
     document.addEventListener('scroll', (event) => {
       if (state.presetMenu && !state.presetMenu.contains?.(event.target)) closePresetActionMenu();
     }, true);
-    window.addEventListener('resize', () => closePresetActionMenu());
+    window.addEventListener('resize', () => {
+      closePresetActionMenu();
+      positionHistoryConfirmation();
+    });
+    document.addEventListener('scroll', positionHistoryConfirmation, true);
     viewTools.bind();
     themeTools.bind();
     window.addEventListener('blur', () => { finishGameDrawing(false); cancelRegionSelection(); closePresetActionMenu(); });
@@ -460,15 +461,18 @@
     els.playButton.addEventListener('click', toggleRunning);
     els.stepButton.addEventListener('click', forwardOne);
     els.backButton.addEventListener('click', backwardOne);
-    els.historyRecordingButton.addEventListener('click', toggleHistoryRecording);
-    els.historyRecordingButton.addEventListener('keydown', (event) => {
-      // 保留按钮的原生键盘点击，避免空格同时触发游戏播放。
-      if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+    els.historyRecordingButton.addEventListener('click', (event) => {
+      if (event.detail > 0) els.historyRecordingButton.blur();
+      toggleHistoryRecording();
     });
     els.confirmHistoryDisableButton.addEventListener('click', confirmHistoryDisable);
     els.cancelHistoryDisableButton.addEventListener('click', cancelHistoryDisable);
     els.historyDisableModal.addEventListener('click', (event) => {
       if (event.target === els.historyDisableModal) cancelHistoryDisable();
+    });
+    els.historyDisableModal.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      cancelHistoryDisable();
     });
     els.reverseButton.addEventListener('click', toggleReverse);
     els.exitReverseButton.addEventListener('click', exitReverse);
@@ -525,19 +529,6 @@
       // 先清空，保证连续选择同一个文件时也会再次触发 change。
       els.importPresetsInput.value = '';
       importPresetsFromFile(file);
-    });
-
-    els.closeRenameButton.addEventListener('click', closeRenameModal);
-    els.cancelRenameButton.addEventListener('click', closeRenameModal);
-    els.saveRenameButton.addEventListener('click', saveRenamePreset);
-    els.renameModal.addEventListener('click', (event) => {
-      if (event.target === els.renameModal) closeRenameModal();
-    });
-    els.renameInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        saveRenamePreset();
-      }
     });
 
     els.closeMutationButton.addEventListener('click', cancelMutationSettings);
@@ -798,12 +789,13 @@
     [els.brushPalette, els.editorBrushPalette].forEach((container) => {
       container.replaceChildren();
       const colors = globalThis.CONWAY_THEME.stateColors(viewTools.preferences, state.modeId);
-      brushes.forEach(({ value, label }) => {
+      brushes.forEach(({ value, label }, index) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'brush-button';
         button.classList.toggle('is-selected', value === state.brushState);
         button.setAttribute('aria-pressed', String(value === state.brushState));
+        button.setAttribute('aria-keyshortcuts', String(index + 1));
         button.dataset.brushState = String(value);
         button.title = `${label}笔刷（画布内可用滚轮切换）`;
         const swatch = document.createElement('span');
@@ -834,9 +826,8 @@
     els.historyDisableTitle.textContent = '切换模式并清空场地？';
     els.historyDisableMessage.textContent = '切换模式会清空当前历史并丢弃场地；取消可保留当前模式与全部记录。';
     els.confirmHistoryDisableButton.textContent = '清空历史并切换';
-    els.historyDisableModal.classList.add('is-open');
     updatePlayButtons();
-    els.cancelHistoryDisableButton.focus();
+    openHistoryConfirmation();
   }
 
   function returnToModeSelection() {
@@ -861,6 +852,33 @@
   }
 
   // ===== 历史记录与导航 =====
+  function positionHistoryConfirmation() {
+    const dialog = els.historyDisableModal;
+    if (!dialog.open) return;
+    const anchor = state.modeSwitchPending ? els.modeSwitchButton : els.historyRecordingButton;
+    const bounds = anchor.getBoundingClientRect();
+    const { width, height } = dialog.getBoundingClientRect();
+    const gap = 8;
+    const bottom = bounds.bottom + gap;
+    const top = bottom + height <= window.innerHeight - gap ? bottom : bounds.top - height - gap;
+    dialog.style.left = `${Math.max(gap, Math.min(bounds.right - width, window.innerWidth - width - gap))}px`;
+    dialog.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - height - gap))}px`;
+  }
+
+  function openHistoryConfirmation() {
+    els.historyDisableModal.showModal();
+    positionHistoryConfirmation();
+    els.cancelHistoryDisableButton.focus({ preventScroll: true });
+  }
+
+  function closeHistoryConfirmation(switchingMode) {
+    els.historyDisableModal.close();
+    if (!switchingMode) return;
+    els.historyDisableTitle.textContent = '关闭历史记录？';
+    els.historyDisableMessage.textContent = '关闭后将清空当前历史并释放内存。当前场地保留。';
+    els.confirmHistoryDisableButton.textContent = '清空历史并关闭';
+  }
+
   function toggleHistoryRecording() {
     if (modalOpen() || !state.modeId || state.regionSelection) return;
     finishGameDrawing(false);
@@ -880,10 +898,9 @@
     state.historyDisablePending = true;
     viewTools.clearKeys();
     closePresetActionMenu();
-    els.historyDisableModal.classList.add('is-open');
     updatePlayButtons();
     draw();
-    els.cancelHistoryDisableButton.focus();
+    openHistoryConfirmation();
   }
 
   function cancelHistoryDisable() {
@@ -893,14 +910,10 @@
     state.historyDisablePending = false;
     state.historyDisableResume = null;
     state.modeSwitchPending = false;
-    els.historyDisableModal.classList.remove('is-open');
-    if (switchingMode) {
-      els.historyDisableTitle.textContent = '关闭历史记录？';
-      els.historyDisableMessage.textContent = '关闭后将清空当前全部历史并释放快照内存，无法再倒退或导出这段回放。当前场地保留；下次开启将从当前场地重新记录。需要保留时请先取消并导出回放。';
-      els.confirmHistoryDisableButton.textContent = '清空历史并关闭';
-    }
+    closeHistoryConfirmation(switchingMode);
     updatePlayButtons();
-    els.historyRecordingButton.focus();
+    const anchor = switchingMode ? els.modeSwitchButton : els.historyRecordingButton;
+    anchor.focus({ preventScroll: true });
     if (previous?.running) startRunning(previous.direction);
   }
 
@@ -919,11 +932,8 @@
     state.historyNavigationId += 1;
     state.preview = null;
     state.presetDrag = null;
-    els.historyDisableModal.classList.remove('is-open');
+    closeHistoryConfirmation(switchingMode);
     if (switchingMode) {
-      els.historyDisableTitle.textContent = '关闭历史记录？';
-      els.historyDisableMessage.textContent = '关闭后将清空当前全部历史并释放快照内存，无法再倒退或导出这段回放。当前场地保留；下次开启将从当前场地重新记录。需要保留时请先取消并导出回放。';
-      els.confirmHistoryDisableButton.textContent = '清空历史并关闭';
       returnToModeSelection();
       showToast('历史已清空，已返回模式选择');
       return;
@@ -1845,20 +1855,24 @@
           ? [pattern.width - 1 - x, y] : [pattern.width - 1 - x, y, value])
       };
     }
-    if (operation === 'rotateCW') {
+    if (operation === 'rotateCW' || operation === 'rotateCCW') {
+      const clockwise = operation === 'rotateCW';
       return {
         ...pattern,
         width: pattern.height,
         height: pattern.width,
-        cells: pattern.cells.map(([x, y, value = 1]) => (pattern.mode || 'conway') === 'conway'
-          ? [pattern.height - 1 - y, x] : [pattern.height - 1 - y, x, value])
+        cells: pattern.cells.map(([x, y, value = 1]) => {
+          const rotated = clockwise ? [pattern.height - 1 - y, x] : [y, pattern.width - 1 - x];
+          if ((pattern.mode || 'conway') !== 'conway') rotated.push(value);
+          return rotated;
+        })
       };
     }
     return pattern;
   }
 
   function applyPresetTransform(entry, operation) {
-    if (entry.mode === 'rule110' && operation === 'rotateCW') return;
+    if (entry.mode === 'rule110' && (operation === 'rotateCW' || operation === 'rotateCCW')) return;
     const transformed = transformPattern(getTransformedPattern(entry), operation);
     state.presetTransforms[entry.key] = {
       width: transformed.width,
@@ -1897,6 +1911,7 @@
 
   function bindPresetPointer(card, entry) {
     card.addEventListener('pointerdown', (event) => {
+      if (state.presetRename?.card === card) return;
       if (event.button === 0) closePresetActionMenu();
       if (boardLocked()) return;
       if (event.target.closest('button')) return;
@@ -1976,6 +1991,7 @@
 
   function renderPresetLibrary() {
     closePresetActionMenu();
+    closePresetRename(false);
     els.libraryHelp.textContent = DEFAULT_LIBRARY_HELP;
     els.presetLibrary.replaceChildren();
     const entries = getPresetEntries();
@@ -1994,6 +2010,7 @@
         openPresetActionMenu(entry, card, { x: event.clientX, y: event.clientY });
       });
       card.addEventListener('keydown', (event) => {
+        if (state.presetRename?.card === card) return;
         if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
           event.preventDefault();
           event.stopPropagation();
@@ -2051,7 +2068,7 @@
   }
 
   function openPresetActionMenu(entry, anchor, position = null) {
-    if (modalOpen() || state.drawing || state.editorDrawing || state.presetDrag) return;
+    if (modalOpen() || state.presetRename || state.drawing || state.editorDrawing || state.presetDrag) return;
     closePresetActionMenu();
 
     const menu = document.createElement('div');
@@ -2080,11 +2097,14 @@
     if (entry.type === 'system') {
       actions.push({ label: '复制一份', action: () => duplicatePreset(entry) });
     } else {
-      actions.push({ label: '改名', action: () => openRenameModal(entry.id) });
+      actions.push({ label: '改名', action: () => openPresetRename(entry, anchor) });
       actions.push({ label: '删除', action: () => deletePreset(entry.id), danger: true });
     }
     actions.push({ label: '左右翻转', action: () => applyPresetTransform(entry, 'flipX') });
-    if (entry.mode !== 'rule110') actions.push({ label: '顺时针旋转 90°', action: () => applyPresetTransform(entry, 'rotateCW') });
+    if (entry.mode !== 'rule110') {
+      actions.push({ label: '顺时针旋转 90°', action: () => applyPresetTransform(entry, 'rotateCW') });
+      actions.push({ label: '逆时针旋转 90°', action: () => applyPresetTransform(entry, 'rotateCCW') });
+    }
 
     actions.forEach(({ label, action, danger }) => {
       const button = document.createElement('button');
@@ -2202,39 +2222,73 @@
   }
 
   // ===== 重命名自定义预设 =====
-  function openRenameModal(id) {
+  function openPresetRename(entry, card) {
+    const footer = card.querySelector('.preset-card-footer');
+    const name = footer.querySelector('.preset-name');
+    if (state.presetRename || !state.customPresets.some((item) => item.id === entry.id)) return;
     cancelRegionSelection();
     viewTools.clearKeys();
-    const preset = state.customPresets.find((item) => item.id === id);
-    if (!preset) return;
+    const input = document.createElement('input');
+    input.className = 'preset-rename-input';
+    input.type = 'text';
+    input.maxLength = MAX_PRESET_LABEL;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.value = entry.label;
+    input.setAttribute('aria-label', '形状名称');
+    input.setAttribute('aria-describedby', 'presetRenameError');
+    const error = document.createElement('span');
+    error.id = 'presetRenameError';
+    error.className = 'preset-rename-error';
+    error.hidden = true;
+    error.setAttribute('role', 'alert');
 
-    state.renamingPresetId = id;
-    els.renameInput.value = preset.label;
-    setRenameError('');
-    els.renameModal.classList.add('is-open');
-    els.renameInput.focus();
-    els.renameInput.select?.();
+    input.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter' || event.key === 'Escape') {
+        event.preventDefault();
+        if (event.key === 'Enter') saveRenamePreset();
+        else closePresetRename();
+      }
+    });
+    input.addEventListener('blur', () => {
+      if (state.presetRename?.input === input) closePresetRename(false);
+    });
+    state.presetRename = { entry, card, footer, name, input, error };
+    card.classList.add('is-renaming');
+    footer.append(input, error);
+    input.focus({ preventScroll: true });
+    input.select();
   }
 
-  function closeRenameModal() {
-    if (!els.renameModal.classList.contains('is-open')) return;
-    els.renameModal.classList.remove('is-open');
-    state.renamingPresetId = null;
-    setRenameError('');
+  function closePresetRename(restoreFocus = true) {
+    const draft = state.presetRename;
+    if (!draft) return;
+    state.presetRename = null;
+    draft.card.classList.remove('is-renaming');
+    draft.footer.replaceChildren(draft.name);
+    if (restoreFocus) draft.card.focus({ preventScroll: true });
   }
 
   function setRenameError(message) {
-    els.renameError.textContent = message;
+    const { error, input } = state.presetRename;
+    error.textContent = message;
+    error.hidden = false;
+    input.setAttribute('aria-invalid', 'true');
   }
 
   function saveRenamePreset() {
-    const preset = state.customPresets.find((item) => item.id === state.renamingPresetId);
+    const draft = state.presetRename;
+    if (!draft) return;
+    const { entry, card, input } = draft;
+    const preset = state.customPresets.find((item) => item.id === entry.id);
     if (!preset) {
-      closeRenameModal();
+      closePresetRename();
       return;
     }
 
-    const name = els.renameInput.value.trim().slice(0, MAX_PRESET_LABEL);
+    const name = input.value.trim().slice(0, MAX_PRESET_LABEL);
     if (!name) {
       setRenameError('名称不能为空');
       return;
@@ -2244,14 +2298,21 @@
       return;
     }
     if (name === preset.label) {
-      closeRenameModal();
+      closePresetRename();
       return;
     }
 
-    preset.label = name;
-    persistCustomPresets();
-    renderPresetLibrary();
-    closeRenameModal();
+    const updated = state.customPresets.map((item) => item === preset ? { ...item, label: name } : item);
+    if (!persistCustomPresets(updated)) {
+      setRenameError('无法保存名称，请重试');
+      return;
+    }
+    state.customPresets = updated;
+    entry.label = name;
+    draft.name.textContent = name;
+    draft.name.title = name;
+    card.setAttribute('aria-label', `${name}，左键拖拽放置，右键打开菜单`);
+    closePresetRename();
     showToast(`已改名为${name}`);
   }
 
@@ -2300,7 +2361,7 @@
         cells: entry.cells.map(([x, y, value = 1]) => entry.mode === 'wireworld' || entry.mode === 'brain'
           ? [x, y, value] : [x, y])
       }))
-    }, null, 2);
+    });
   }
 
   function canSaveWithDialog() {
@@ -2950,6 +3011,7 @@
   }
 
   function handleKeydown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
     if (state.presetMenu) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -2975,10 +3037,6 @@
     if (event.key === 'Escape') {
       if (els.mutationModal.classList.contains('is-open')) {
         cancelMutationSettings();
-        return;
-      }
-      if (els.renameModal.classList.contains('is-open')) {
-        closeRenameModal();
         return;
       }
       if (els.shapeManagerModal.classList.contains('is-open')) {
@@ -3016,12 +3074,25 @@
       return;
     }
 
-    // 弹窗打开期间只允许编辑参数，游戏快捷键不会改变场地或播放状态。
-    if (modalOpen()) return;
-
     const tag = event.target?.tagName;
     const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable;
-    if (isEditable) return;
+    if (isEditable || state.presetRename) return;
+    const blocked = modalOpen();
+    const editorOpen = els.editorModal.classList.contains('is-open');
+    if ((!blocked || editorOpen) && !state.replayIoBusy && !state.modeSwitchPending
+      && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && /^[0-9]$/.test(event.key)) {
+      const brush = getBrushes()[Number(event.key) - 1];
+      if (event.key === '0' || brush) {
+        event.preventDefault();
+        if (!event.repeat && !state.drawing && !state.editorDrawing && !state.presetDrag && !state.regionSelection) {
+          if (brush) setBrush(brush.value);
+          else toggleLineDrawing();
+        }
+      }
+      return;
+    }
+    // 编辑器仅接收笔刷快捷键，其他弹窗不接收游戏快捷键。
+    if (blocked) return;
     if (viewTools.handleKeydown(event)) return;
     if (state.regionSelection) {
       if (event.code === 'Space' || ['arrowleft', 'arrowright', 'n', 'r', 'c'].includes(event.key.toLowerCase())) event.preventDefault();
