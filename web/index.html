@@ -33,6 +33,12 @@
           <span class="mode-card-english">Brian's Brain</span>
           <span class="mode-card-rule">亮格变将熄，将熄变暗；恰有两个亮邻居时变亮</span>
         </button>
+        <button class="mode-card" type="button" data-mode="rule110" aria-label="Rule 110，一维自动机，每代读取左格、自身和右格生成下一行" aria-keyshortcuts="4">
+          <canvas class="mode-preview" width="280" height="196" data-preview="rule110" aria-hidden="true"></canvas>
+          <span class="mode-card-name">Rule 110</span>
+          <span class="mode-card-english">Elementary Cellular Automaton</span>
+          <span class="mode-card-rule">每代读取左格、自身和右格，按 01101110 生成下一行</span>
+        </button>
       </div>
     </section>
 
@@ -42,7 +48,7 @@
           <strong id="activeModeName">康威生命游戏</strong>
           <span id="activeModeEnglish">Game of Life</span>
         </div>
-        <div class="brush-tools"><div class="brush-palette" id="brushPalette" role="group" aria-label="场地笔刷"></div><button class="line-draw-button toggle-button" id="lineDrawButton" type="button" aria-pressed="false">绘制直线</button></div>
+        <div class="brush-tools"><div class="brush-palette" id="brushPalette" role="group" aria-label="场地笔刷"></div><button class="line-draw-button toggle-button" id="lineDrawButton" type="button" aria-pressed="false" aria-keyshortcuts="0">绘制直线</button></div>
         <button class="mode-switch-button" id="modeSwitchButton" type="button">切换模式</button>
       </header>
     <section class="stage-shell" aria-label="游戏工作区">
@@ -70,31 +76,26 @@
                 <button class="custom-toggle" id="openShapeManagerButton" type="button">形状管理</button>
               </div>
             </div>
-            <p class="library-help" id="libraryHelp">拖拽卡片到场地放置，点击卡片不会改变地图。</p>
+            <p class="library-help" id="libraryHelp">左键拖拽到场地放置，右键卡片打开菜单。</p>
             <div class="region-delete-actions" id="regionDeleteActions" hidden>
               <p id="regionDeleteSummary" role="status"></p>
               <button class="danger-button" id="confirmRegionDeleteButton" type="button">确认删除</button><button id="cancelRegionDeleteButton" type="button">取消</button>
             </div>
             <div class="library-io-row" id="presetIoRow">
-              <button class="library-io-button" id="exportPresetsButton" type="button">导出形状</button>
+              <button class="library-io-button" id="exportPresetsButton" type="button" title="一次导出全部游戏的系统和自定义形状">导出形状</button>
               <button class="library-io-button" id="importPresetsButton" type="button">导入形状</button>
               <input class="library-io-input" id="importPresetsInput" type="file" accept="application/json,.json" aria-label="选择预设文件">
-            </div>
-            <div class="library-select-row" id="presetSelectRow" hidden>
-              <button class="library-io-button" id="selectAllPresetsButton" type="button">全选</button>
-              <button class="library-io-button is-primary" id="exportSelectedButton" type="button">导出所选</button>
-              <button class="library-io-button" id="cancelSelectButton" type="button">取消</button>
             </div>
           </div>
           <div class="preset-library" id="presetLibrary"></div>
         </section>
 
-        <div class="stats-row">
+        <div class="stats-row" id="statsRow">
           <div class="stat">
             <span class="stat-label">当前代数</span>
             <strong class="stat-value" id="generationValue">0</strong>
           </div>
-          <div class="stat">
+          <div class="stat" id="populationStat">
             <span class="stat-label" id="populationLabel">存活细胞</span>
             <strong class="stat-value" id="populationValue">0</strong>
           </div>
@@ -171,7 +172,7 @@
       <div class="editor-head">
         <div>
           <h2 id="shapeManagerTitle">形状管理</h2>
-          <p>点形状卡片进入编辑器修改；系统预设不能直接修改，先“复制一份”就能自由改。</p>
+          <p id="shapeManagerHelp">点形状卡片进入编辑器修改；系统预设不能直接修改，先“复制一份”就能自由改。</p>
         </div>
         <button class="icon-button" id="closeShapeManagerButton" type="button" aria-label="关闭形状管理">×</button>
       </div>
@@ -188,7 +189,7 @@
         </div>
         <button class="icon-button" id="closeEditorButton" type="button" aria-label="关闭编辑器">×</button>
       </div>
-      <div class="brush-tools editor-brush-palette"><div class="brush-palette" id="editorBrushPalette" role="group" aria-label="形状笔刷"></div><button class="line-draw-button toggle-button" id="editorLineDrawButton" type="button" aria-pressed="false">绘制直线</button></div>
+      <div class="brush-tools editor-brush-palette"><div class="brush-palette" id="editorBrushPalette" role="group" aria-label="形状笔刷"></div><button class="line-draw-button toggle-button" id="editorLineDrawButton" type="button" aria-pressed="false" aria-keyshortcuts="0">绘制直线</button></div>
       <div class="editor-stage">
         <canvas id="editorCanvas" width="1200" height="750" aria-label="自定义形状编辑画布"></canvas>
       </div>
@@ -291,16 +292,16 @@
     </div>
   </div>
 
-  <div class="modal" id="historyDisableModal" role="dialog" aria-modal="true" aria-labelledby="historyDisableTitle" aria-describedby="historyDisableMessage">
-    <div class="settings-panel">
+  <dialog class="history-confirm" id="historyDisableModal" aria-labelledby="historyDisableTitle" aria-describedby="historyDisableMessage">
+    <div class="history-confirm-content">
       <h2 id="historyDisableTitle">关闭历史记录？</h2>
-      <p id="historyDisableMessage">关闭后将清空当前全部历史并释放快照内存，无法再倒退或导出这段回放。当前场地保留；下次开启将从当前场地重新记录。需要保留时请先取消并导出回放。</p>
-      <div class="editor-actions"><span></span><div class="right-actions">
-        <button id="cancelHistoryDisableButton" type="button">取消</button>
+      <p id="historyDisableMessage">关闭后将清空当前历史并释放内存。当前场地保留。</p>
+      <div class="right-actions">
+        <button id="cancelHistoryDisableButton" type="button" autofocus>取消</button>
         <button id="confirmHistoryDisableButton" class="danger-button" type="button">清空历史并关闭</button>
-      </div></div>
+      </div>
     </div>
-  </div>
+  </dialog>
 
   <div class="modal" id="replayConfirmModal" role="dialog" aria-modal="true" aria-labelledby="replayConfirmTitle">
     <div class="settings-panel">
@@ -310,30 +311,6 @@
         <button id="cancelReplayButton" type="button">取消</button>
         <button id="confirmReplayButton" class="danger-button" type="button">替换并导入</button>
       </div></div>
-    </div>
-  </div>
-
-  <div class="modal" id="renameModal" role="dialog" aria-modal="true" aria-labelledby="renameTitle">
-    <div class="settings-panel rename-panel">
-      <div class="editor-head">
-        <div>
-          <h2 id="renameTitle">重命名形状</h2>
-          <p>名称最多 16 个字符，保存后会立即生效并写入本地存储。</p>
-        </div>
-        <button class="icon-button" id="closeRenameButton" type="button" aria-label="关闭重命名">×</button>
-      </div>
-      <label class="rename-field">
-        <span>形状名称</span>
-        <input id="renameInput" type="text" maxlength="16" autocomplete="off" spellcheck="false" aria-describedby="renameError">
-      </label>
-      <p class="rename-error" id="renameError" role="alert"></p>
-      <div class="editor-actions">
-        <span></span>
-        <div class="right-actions">
-          <button id="cancelRenameButton" type="button">取消</button>
-          <button id="saveRenameButton" class="toggle-button is-active" type="button">保存名称</button>
-        </div>
-      </div>
     </div>
   </div>
 

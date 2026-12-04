@@ -1,5 +1,8 @@
 use tauri_plugin_dialog::DialogExt;
 
+#[cfg(windows)]
+mod desktop_instance;
+
 /// 导出预设：先弹原生“另存为”对话框，用户确认后再写文件。
 ///
 /// Tauri 的 WebView 会把页面里的 `<a download>` 静默丢进系统下载目录，
@@ -31,6 +34,15 @@ async fn export_presets_file(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+  #[cfg(windows)]
+  let _instance = match desktop_instance::claim() {
+    Ok(instance) => instance,
+    Err(error) => {
+      desktop_instance::show_startup_message(&error);
+      return;
+    }
+  };
+
   tauri::Builder::default()
     .plugin(tauri_plugin_dialog::init())
     .invoke_handler(tauri::generate_handler![export_presets_file, export_replay_file])

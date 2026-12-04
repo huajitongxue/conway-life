@@ -2,12 +2,15 @@
 
 const { app, BrowserWindow, dialog, Menu, net, protocol, screen, session } = require('electron');
 const fs = require('node:fs');
+const { createServer } = require('node:net');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const APP_SCHEME = 'conway';
 const APP_URL = `${APP_SCHEME}://app/index.html`;
 const WINDOW_TITLE = '康威生命游戏 · F11 全屏';
+// 与 Tauri 共用。Windows 在最后一个管道句柄关闭后自动释放名称。
+const INSTANCE_PIPE = '\\\\.\\pipe\\io.github.huajitongxue.conwaylife.single-instance';
 let mainWindow = null;
 
 // 固定页面来源，让便携程序解压路径变化时仍能读取原来的自定义预设。
@@ -110,9 +113,26 @@ const dataDirectory = path.join(app.getPath('appData'), 'conway-life');
 fs.mkdirSync(dataDirectory, { recursive: true });
 app.setPath('userData', dataDirectory);
 
-// 同一用户只打开一个实例，重复启动时回到已经打开的游戏。
-if (!app.requestSingleInstanceLock()) {
+function claimDesktopInstance() {
+  const server = createServer((socket) => socket.destroy());
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(INSTANCE_PIPE, () => {
+      app.once('will-quit', () => server.close());
+      resolve();
+    });
+  });
+}
+
+function showAlreadyRunning() {
+  // Windows 支持在 Electron 就绪前显示原生提示，避免启动第二个窗口。
+  dialog.showErrorBox('康威生命游戏已在运行', '请使用已经打开的游戏窗口。');
   app.quit();
+}
+
+if (!app.requestSingleInstanceLock()) {
+  if (process.platform === 'win32') showAlreadyRunning();
+  else app.quit();
 } else {
   app.on('second-instance', () => {
     if (!mainWindow) return;
@@ -123,6 +143,17 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit();
   });
   app.whenReady().then(async () => {
+    if (process.platform === 'win32') {
+      try {
+        await claimDesktopInstance();
+      } catch (error) {
+        if (error.code === 'EADDRINUSE' || error.code === 'EBUSY') {
+          showAlreadyRunning();
+          return;
+        }
+        throw error;
+      }
+    }
     Menu.setApplicationMenu(null);
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);

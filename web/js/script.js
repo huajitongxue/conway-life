@@ -17,8 +17,8 @@
   const MAX_IMPORT_PRESETS = 500;
   const MAX_IMPORT_BYTES = 2 * 1024 * 1024;
   const MAX_PRESET_LABEL = 16;
-  const DEFAULT_LIBRARY_HELP = '拖拽卡片到场地放置，点击卡片不会改变地图。';
-  const SELECT_LIBRARY_HELP = '勾选要导出的形状，再点“导出所选”。';
+  const DEFAULT_LIBRARY_HELP = '左键拖拽到场地放置，右键卡片打开菜单。';
+  const DEFAULT_STAGE_HINT = '左键绘制 · 右键擦除 · 仅拖拽预设到这里';
   const history = globalThis.CONWAY_HISTORY.create(2000);
 
   const gameCanvas = document.getElementById('gameCanvas');
@@ -75,9 +75,8 @@
     editorPresetId: null,
     customPresets: [],
     presetTransforms: Object.create(null),
-    presetSelectionMode: false,
-    selectedPresetKeys: new Set(),
-    renamingPresetId: null,
+    presetExportBusy: false,
+    presetRename: null,
     presetMenu: null,
     presetMenuButton: null,
     presetDrag: null,
@@ -110,7 +109,9 @@
     regionSelectionHint: document.getElementById('regionSelectionHint'),
     generationValue: document.getElementById('generationValue'),
     populationValue: document.getElementById('populationValue'),
+    populationStat: document.getElementById('populationStat'),
     populationLabel: document.getElementById('populationLabel'),
+    statsRow: document.getElementById('statsRow'),
     boundaryValue: document.getElementById('boundaryValue'),
     speedRange: document.getElementById('speedRange'),
     speedValue: document.getElementById('speedValue'),
@@ -145,6 +146,7 @@
     shapeManagerModal: document.getElementById('shapeManagerModal'),
     closeShapeManagerButton: document.getElementById('closeShapeManagerButton'),
     shapeManagerList: document.getElementById('shapeManagerList'),
+    shapeManagerHelp: document.getElementById('shapeManagerHelp'),
     editorModal: document.getElementById('editorModal'),
     editorTitle: document.getElementById('editorTitle'),
     editorSubtitle: document.getElementById('editorSubtitle'),
@@ -202,26 +204,15 @@
     exportPresetsButton: document.getElementById('exportPresetsButton'),
     importPresetsButton: document.getElementById('importPresetsButton'),
     importPresetsInput: document.getElementById('importPresetsInput'),
-    presetIoRow: document.getElementById('presetIoRow'),
-    presetSelectRow: document.getElementById('presetSelectRow'),
-    selectAllPresetsButton: document.getElementById('selectAllPresetsButton'),
-    exportSelectedButton: document.getElementById('exportSelectedButton'),
-    cancelSelectButton: document.getElementById('cancelSelectButton'),
-    renameModal: document.getElementById('renameModal'),
-    closeRenameButton: document.getElementById('closeRenameButton'),
-    cancelRenameButton: document.getElementById('cancelRenameButton'),
-    saveRenameButton: document.getElementById('saveRenameButton'),
-    renameInput: document.getElementById('renameInput'),
-    renameError: document.getElementById('renameError'),
     toast: document.getElementById('toast')
   };
 
   const viewTools = globalThis.CONWAY_VIEW.create({ canvas: gameCanvas, cols: COLS, rows: ROWS,
-    els, blocked: modalOpen, showToast });
+    els, blocked: modalOpen, showToast, getMode: () => state.modeId, getGeneration: () => state.generation });
   const themeTools = globalThis.CONWAY_THEME.create({ els });
 
   function modalOpen() {
-    return state.replayIoBusy || state.historyDisablePending || state.modeSwitchPending || [els.mutationModal, els.renameModal, els.shapeManagerModal, els.editorModal,
+    return state.replayIoBusy || state.historyDisablePending || state.modeSwitchPending || [els.mutationModal, els.shapeManagerModal, els.editorModal,
       els.replayConfirmModal].some((modal) => modal.classList.contains('is-open'));
   }
 
@@ -381,6 +372,9 @@
     },
     brain: {
       spark: makePattern('双格点火', [[0, 0, 1], [1, 0, 1]], 'brain')
+    },
+    rule110: {
+      single: makePattern('单点种子', [[0, 0, 1]], 'rule110')
     }
   };
 
@@ -434,19 +428,30 @@
       observer.observe(editorCanvas.parentElement);
     }
     document.addEventListener('keydown', handleKeydown);
+    document.addEventListener('pointerdown', (event) => {
+      if (state.presetRename && !state.presetRename.card.contains(event.target)) closePresetRename(false);
+    }, true);
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) cancelRegionSelection();
+      if (document.hidden) { cancelRegionSelection(); closePresetActionMenu(); }
       if (!state.modeId && !document.hidden) startPreviewAnimation();
       else if (document.hidden) stopPreviewAnimation();
     });
     document.addEventListener('pointerdown', (event) => {
       if (!state.presetMenu) return;
-      if (event.target === state.presetMenuButton || state.presetMenu.contains?.(event.target)) return;
+      if (state.presetMenu.contains?.(event.target)) return;
       closePresetActionMenu();
     });
+    document.addEventListener('scroll', (event) => {
+      if (state.presetMenu && !state.presetMenu.contains?.(event.target)) closePresetActionMenu();
+    }, true);
+    window.addEventListener('resize', () => {
+      closePresetActionMenu();
+      positionHistoryConfirmation();
+    });
+    document.addEventListener('scroll', positionHistoryConfirmation, true);
     viewTools.bind();
     themeTools.bind();
-    window.addEventListener('blur', () => { finishGameDrawing(false); cancelRegionSelection(); });
+    window.addEventListener('blur', () => { finishGameDrawing(false); cancelRegionSelection(); closePresetActionMenu(); });
     bindBrushWheel(gameCanvas);
     bindBrushWheel(editorCanvas);
 
@@ -456,15 +461,18 @@
     els.playButton.addEventListener('click', toggleRunning);
     els.stepButton.addEventListener('click', forwardOne);
     els.backButton.addEventListener('click', backwardOne);
-    els.historyRecordingButton.addEventListener('click', toggleHistoryRecording);
-    els.historyRecordingButton.addEventListener('keydown', (event) => {
-      // 保留按钮的原生键盘点击，避免空格同时触发游戏播放。
-      if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+    els.historyRecordingButton.addEventListener('click', (event) => {
+      if (event.detail > 0) els.historyRecordingButton.blur();
+      toggleHistoryRecording();
     });
     els.confirmHistoryDisableButton.addEventListener('click', confirmHistoryDisable);
     els.cancelHistoryDisableButton.addEventListener('click', cancelHistoryDisable);
     els.historyDisableModal.addEventListener('click', (event) => {
       if (event.target === els.historyDisableModal) cancelHistoryDisable();
+    });
+    els.historyDisableModal.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      cancelHistoryDisable();
     });
     els.reverseButton.addEventListener('click', toggleReverse);
     els.exitReverseButton.addEventListener('click', exitReverse);
@@ -514,29 +522,13 @@
     els.clearEditorButton.addEventListener('click', clearEditor);
     els.saveEditorButton.addEventListener('click', saveEditorPreset);
 
-    els.exportPresetsButton.addEventListener('click', enterPresetSelection);
+    els.exportPresetsButton.addEventListener('click', exportAllPresets);
     els.importPresetsButton.addEventListener('click', () => { cancelRegionSelection(); els.importPresetsInput.click(); });
     els.importPresetsInput.addEventListener('change', () => {
       const file = els.importPresetsInput.files?.[0] || null;
       // 先清空，保证连续选择同一个文件时也会再次触发 change。
       els.importPresetsInput.value = '';
       importPresetsFromFile(file);
-    });
-    els.selectAllPresetsButton.addEventListener('click', toggleSelectAllPresets);
-    els.exportSelectedButton.addEventListener('click', exportSelectedPresets);
-    els.cancelSelectButton.addEventListener('click', () => exitPresetSelection(true));
-
-    els.closeRenameButton.addEventListener('click', closeRenameModal);
-    els.cancelRenameButton.addEventListener('click', closeRenameModal);
-    els.saveRenameButton.addEventListener('click', saveRenamePreset);
-    els.renameModal.addEventListener('click', (event) => {
-      if (event.target === els.renameModal) closeRenameModal();
-    });
-    els.renameInput.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        saveRenamePreset();
-      }
     });
 
     els.closeMutationButton.addEventListener('click', cancelMutationSettings);
@@ -582,15 +574,22 @@
     const previews = els.modePreviews.map((canvas) => ({
       canvas,
       modeId: canvas.dataset.preview,
-      states: globalThis.CONWAY_AUTOMATA.createPreview(canvas.dataset.preview)
+      states: globalThis.CONWAY_AUTOMATA.createPreview(canvas.dataset.preview),
+      tick: 0
     }));
     if (!previews.length) return;
     const drawPreviews = () => previews.forEach(({ canvas, modeId, states }) => drawModePreview(canvas, states, modeId));
     drawPreviews();
     state.previewTimerId = window.setInterval(() => {
-      previews.forEach(({ states, modeId }) => {
+      previews.forEach((preview) => {
+        const { states, modeId } = preview;
+        if (modeId === 'rule110' && ++preview.tick >= 21) {
+          states.set(globalThis.CONWAY_AUTOMATA.createPreview(modeId));
+          preview.tick = 0;
+          return;
+        }
         const target = new Uint32Array(states.length);
-        globalThis.CONWAY_AUTOMATA.step(states, target, 7, 7, 'wrap', modeId);
+        globalThis.CONWAY_AUTOMATA.step(states, target, 7, 7, modeId === 'rule110' ? 'finite' : 'wrap', modeId);
         states.set(target);
       });
       drawPreviews();
@@ -644,7 +643,7 @@
     state.nextGrid.fill(0);
     state.generation = 0;
     state.population = 0;
-    state.boundary = 'wrap';
+    state.boundary = modeId === 'rule110' ? 'finite' : 'wrap';
     state.speed = mode.defaultSpeed;
     state.running = false;
     state.reverseReadonly = false;
@@ -653,8 +652,6 @@
     state.mutationEnabled = false;
     state.brushState = 1;
     state.lineDrawing = false;
-    state.presetSelectionMode = false;
-    state.selectedPresetKeys.clear();
     state.editorPresetId = null;
     state.historyNavigationId += 1;
     state.preview = null;
@@ -677,7 +674,9 @@
 
   function setDefaultScene(modeId) {
     state.grid.fill(0);
-    if (modeId === 'brain') {
+    if (modeId === 'rule110') {
+      state.grid[(ROWS - 1) * COLS + Math.floor(COLS / 2)] = 1;
+    } else if (modeId === 'brain') {
       for (let index = 0; index < state.grid.length; index += 1) {
         state.grid[index] = Math.random() < 0.08 ? 1 : 0;
       }
@@ -700,11 +699,18 @@
     els.populationLabel.textContent = mode.populationLabel;
     gameCanvas.setAttribute('aria-label', mode.label + '画布');
     els.mutationFields.hidden = state.modeId !== 'conway';
+    els.populationStat.hidden = state.modeId === 'rule110';
+    els.statsRow.classList.toggle('rule110-stats', state.modeId === 'rule110');
+    els.stageHint.textContent = state.modeId === 'rule110'
+      ? '最底行可绘制；每代新增一行并向上滚动，上方为历史'
+      : DEFAULT_STAGE_HINT;
+    els.boundaryButton.title = state.modeId === 'rule110' ? 'Rule 110 固定使用空白边界' : '切换有限边界与环绕边界';
   }
 
   function getBrushes() {
     if (state.modeId === 'wireworld') return [{ value: 1, label: '导线' }, { value: 2, label: '电子头' }, { value: 3, label: '电子尾' }];
     if (state.modeId === 'brain') return [{ value: 1, label: '亮' }, { value: 2, label: '暗色（将熄）' }];
+    if (state.modeId === 'rule110') return [{ value: 1, label: '活格' }];
     return [{ value: 1, label: '活细胞' }];
   }
 
@@ -724,6 +730,14 @@
   }
 
   function linePointerCell(canvas, event, drawing) {
+    if (state.modeId === 'rule110' && canvas === gameCanvas) {
+      const cell = canvasToCell(canvas, event.clientX, event.clientY);
+      if (cell) return { x: cell.x, y: ROWS - 1 };
+      if (!drawing.line) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !Number.isFinite(event.clientX)) return null;
+      return { x: Math.max(0, Math.min(COLS - 1, Math.floor((event.clientX - rect.left) / rect.width * COLS))), y: ROWS - 1 };
+    }
     if (!drawing.line) return canvasToCell(canvas, event.clientX, event.clientY);
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
@@ -763,7 +777,7 @@
   function renderBrushPalette() {
     const mode = globalThis.CONWAY_AUTOMATA.modes[state.modeId];
     if (!mode) return;
-    const showPalette = state.modeId !== 'conway';
+    const showPalette = state.modeId === 'wireworld' || state.modeId === 'brain';
     [els.brushPalette, els.editorBrushPalette].forEach((container) => { container.hidden = !showPalette; });
     if (!showPalette) {
       els.brushPalette.replaceChildren();
@@ -775,12 +789,13 @@
     [els.brushPalette, els.editorBrushPalette].forEach((container) => {
       container.replaceChildren();
       const colors = globalThis.CONWAY_THEME.stateColors(viewTools.preferences, state.modeId);
-      brushes.forEach(({ value, label }) => {
+      brushes.forEach(({ value, label }, index) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'brush-button';
         button.classList.toggle('is-selected', value === state.brushState);
         button.setAttribute('aria-pressed', String(value === state.brushState));
+        button.setAttribute('aria-keyshortcuts', String(index + 1));
         button.dataset.brushState = String(value);
         button.title = `${label}笔刷（画布内可用滚轮切换）`;
         const swatch = document.createElement('span');
@@ -799,7 +814,6 @@
     if (!state.modeId || state.replayIoBusy || state.historyDisablePending) return;
     cancelRegionSelection();
     finishGameDrawing(false);
-    if (state.presetSelectionMode) exitPresetSelection(false);
     closePresetActionMenu();
     if (!state.historyEnabled) {
       returnToModeSelection();
@@ -812,9 +826,8 @@
     els.historyDisableTitle.textContent = '切换模式并清空场地？';
     els.historyDisableMessage.textContent = '切换模式会清空当前历史并丢弃场地；取消可保留当前模式与全部记录。';
     els.confirmHistoryDisableButton.textContent = '清空历史并切换';
-    els.historyDisableModal.classList.add('is-open');
     updatePlayButtons();
-    els.cancelHistoryDisableButton.focus();
+    openHistoryConfirmation();
   }
 
   function returnToModeSelection() {
@@ -833,16 +846,39 @@
     state.preview = null;
     state.presetDrag = null;
     state.historyNavigationId += 1;
-    state.presetSelectionMode = false;
-    state.selectedPresetKeys.clear();
-    els.presetIoRow.hidden = false;
-    els.presetSelectRow.hidden = true;
     els.libraryHelp.textContent = DEFAULT_LIBRARY_HELP;
     showModeSelection();
     renderModeSelector();
   }
 
   // ===== 历史记录与导航 =====
+  function positionHistoryConfirmation() {
+    const dialog = els.historyDisableModal;
+    if (!dialog.open) return;
+    const anchor = state.modeSwitchPending ? els.modeSwitchButton : els.historyRecordingButton;
+    const bounds = anchor.getBoundingClientRect();
+    const { width, height } = dialog.getBoundingClientRect();
+    const gap = 8;
+    const bottom = bounds.bottom + gap;
+    const top = bottom + height <= window.innerHeight - gap ? bottom : bounds.top - height - gap;
+    dialog.style.left = `${Math.max(gap, Math.min(bounds.right - width, window.innerWidth - width - gap))}px`;
+    dialog.style.top = `${Math.max(gap, Math.min(top, window.innerHeight - height - gap))}px`;
+  }
+
+  function openHistoryConfirmation() {
+    els.historyDisableModal.showModal();
+    positionHistoryConfirmation();
+    els.cancelHistoryDisableButton.focus({ preventScroll: true });
+  }
+
+  function closeHistoryConfirmation(switchingMode) {
+    els.historyDisableModal.close();
+    if (!switchingMode) return;
+    els.historyDisableTitle.textContent = '关闭历史记录？';
+    els.historyDisableMessage.textContent = '关闭后将清空当前历史并释放内存。当前场地保留。';
+    els.confirmHistoryDisableButton.textContent = '清空历史并关闭';
+  }
+
   function toggleHistoryRecording() {
     if (modalOpen() || !state.modeId || state.regionSelection) return;
     finishGameDrawing(false);
@@ -862,10 +898,9 @@
     state.historyDisablePending = true;
     viewTools.clearKeys();
     closePresetActionMenu();
-    els.historyDisableModal.classList.add('is-open');
     updatePlayButtons();
     draw();
-    els.cancelHistoryDisableButton.focus();
+    openHistoryConfirmation();
   }
 
   function cancelHistoryDisable() {
@@ -875,14 +910,10 @@
     state.historyDisablePending = false;
     state.historyDisableResume = null;
     state.modeSwitchPending = false;
-    els.historyDisableModal.classList.remove('is-open');
-    if (switchingMode) {
-      els.historyDisableTitle.textContent = '关闭历史记录？';
-      els.historyDisableMessage.textContent = '关闭后将清空当前全部历史并释放快照内存，无法再倒退或导出这段回放。当前场地保留；下次开启将从当前场地重新记录。需要保留时请先取消并导出回放。';
-      els.confirmHistoryDisableButton.textContent = '清空历史并关闭';
-    }
+    closeHistoryConfirmation(switchingMode);
     updatePlayButtons();
-    els.historyRecordingButton.focus();
+    const anchor = switchingMode ? els.modeSwitchButton : els.historyRecordingButton;
+    anchor.focus({ preventScroll: true });
     if (previous?.running) startRunning(previous.direction);
   }
 
@@ -901,11 +932,8 @@
     state.historyNavigationId += 1;
     state.preview = null;
     state.presetDrag = null;
-    els.historyDisableModal.classList.remove('is-open');
+    closeHistoryConfirmation(switchingMode);
     if (switchingMode) {
-      els.historyDisableTitle.textContent = '关闭历史记录？';
-      els.historyDisableMessage.textContent = '关闭后将清空当前全部历史并释放快照内存，无法再倒退或导出这段回放。当前场地保留；下次开启将从当前场地重新记录。需要保留时请先取消并导出回放。';
-      els.confirmHistoryDisableButton.textContent = '清空历史并关闭';
       returnToModeSelection();
       showToast('历史已清空，已返回模式选择');
       return;
@@ -1133,7 +1161,7 @@
     els.exitReverseButton.hidden = !state.reverseReadonly;
     els.clearButton.disabled = boardLocked();
     els.randomButton.disabled = boardLocked();
-    els.boundaryButton.disabled = boardLocked();
+    els.boundaryButton.disabled = boardLocked() || state.modeId === 'rule110';
     els.stepButton.disabled = busy || (state.reverseReadonly && !position.forward);
     els.importReplayButton.disabled = boardLocked();
     els.exportReplayButton.disabled = busy || !state.historyEnabled || !position.length;
@@ -1175,11 +1203,17 @@
   function randomize() {
     if (!prepareBoardEdit()) return;
     if (state.running) stopRunning();
-    for (let i = 0; i < state.grid.length; i += 1) {
-      const random = Math.random();
-      if (state.modeId === 'conway') state.grid[i] = random < RANDOM_DENSITY ? 1 : 0;
-      else if (state.modeId === 'wireworld') state.grid[i] = random < 0.2 ? 1 : random < 0.21 ? 2 : random < 0.22 ? 3 : 0;
-      else state.grid[i] = random < 0.08 ? 1 : 0;
+    if (state.modeId === 'rule110') {
+      state.grid.fill(0);
+      const rowStart = (ROWS - 1) * COLS;
+      for (let x = 0; x < COLS; x += 1) state.grid[rowStart + x] = Math.random() < 0.5 ? 1 : 0;
+    } else {
+      for (let i = 0; i < state.grid.length; i += 1) {
+        const random = Math.random();
+        if (state.modeId === 'conway') state.grid[i] = random < RANDOM_DENSITY ? 1 : 0;
+        else if (state.modeId === 'wireworld') state.grid[i] = random < 0.2 ? 1 : random < 0.21 ? 2 : random < 0.22 ? 3 : 0;
+        else state.grid[i] = random < 0.08 ? 1 : 0;
+      }
     }
     state.nextGrid.fill(0);
     state.generation = 0;
@@ -1190,6 +1224,7 @@
   }
 
   function toggleBoundary() {
+    if (state.modeId === 'rule110') return;
     if (!prepareBoardEdit()) return;
     state.boundary = state.boundary === 'wrap' ? 'finite' : 'wrap';
     recordHistory('boundary');
@@ -1211,9 +1246,10 @@
   function updateStats() {
     els.generationValue.textContent = String(state.generation);
     els.populationValue.textContent = String(state.population);
-    els.boundaryValue.textContent = state.boundary === 'wrap' ? '环绕' : '有限';
-    els.boundaryButton.textContent = `边界：${state.boundary === 'wrap' ? '环绕' : '有限'}`;
-    els.boundaryButton.classList.toggle('is-active', state.boundary === 'wrap');
+    const fixedBoundary = state.modeId === 'rule110';
+    els.boundaryValue.textContent = fixedBoundary ? '空白' : state.boundary === 'wrap' ? '环绕' : '有限';
+    els.boundaryButton.textContent = `边界：${fixedBoundary ? '空白' : state.boundary === 'wrap' ? '环绕' : '有限'}`;
+    els.boundaryButton.classList.toggle('is-active', !fixedBoundary && state.boundary === 'wrap');
     els.speedValue.textContent = `${state.speed} 步/秒`;
     if (state.modeId) els.populationLabel.textContent = globalThis.CONWAY_AUTOMATA.modes[state.modeId].populationLabel;
     updatePlayButtons();
@@ -1440,7 +1476,6 @@
     cancelRegionSelection();
     finishGameDrawing(false);
     stopRunning();
-    if (state.presetSelectionMode) exitPresetSelection(false);
     closePresetActionMenu();
     // 让此前开始的预设拖拽失效，迟到的松开事件不能修改场地。
     state.historyNavigationId += 1;
@@ -1450,6 +1485,9 @@
     els.regionSelectionBox.classList.toggle('is-deleting', action === 'delete');
     els.regionSelectionHint.textContent = action === 'delete'
       ? '左键框选后确认删除 · 右键或 Esc 取消' : '左键拖出选框，松开即保存 · 右键或 Esc 取消';
+    if (state.modeId === 'rule110') els.regionSelectionHint.textContent = action === 'delete'
+      ? '从最底行拖选种子后确认删除 · 右键或 Esc 取消'
+      : '框选任意单行保存种子 · 右键或 Esc 取消';
     els.regionSelectionHint.hidden = false;
     els.regionSelectionBox.hidden = true;
     updatePlayButtons();
@@ -1478,7 +1516,8 @@
     if (!rect.width || !rect.height || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
     return {
       x: Math.max(0, Math.min(COLS - 1, Math.floor((event.clientX - rect.left) / rect.width * COLS))),
-      y: Math.max(0, Math.min(ROWS - 1, Math.floor((event.clientY - rect.top) / rect.height * ROWS)))
+      y: state.modeId === 'rule110' && state.regionSelection?.action === 'delete' ? ROWS - 1
+        : Math.max(0, Math.min(ROWS - 1, Math.floor((event.clientY - rect.top) / rect.height * ROWS)))
     };
   }
 
@@ -1538,6 +1577,13 @@
       updatePlayButtons();
       return;
     }
+    if (state.modeId === 'rule110' && shape.height !== 1) {
+      selection.ready = false;
+      updatePlayButtons();
+      els.regionSelectionBox.hidden = true;
+      showToast('Rule 110 种子必须是单行，请重新框选');
+      return;
+    }
     const id = getNextPresetId();
     const pattern = { id, label: `预设${id}`, ...shape };
     const presets = [...state.customPresets, pattern].sort((a, b) => a.id - b.id);
@@ -1557,6 +1603,7 @@
     ensureHistory();
     const minX = Math.min(selection.start.x, selection.end.x), maxX = Math.max(selection.start.x, selection.end.x);
     const minY = Math.min(selection.start.y, selection.end.y), maxY = Math.max(selection.start.y, selection.end.y);
+    if (state.modeId === 'rule110' && (minY !== ROWS - 1 || maxY !== ROWS - 1)) return;
     let deleted = 0;
     for (let y = minY; y <= maxY; y += 1) {
       for (let x = minX; x <= maxX; x += 1) {
@@ -1591,6 +1638,7 @@
         if (event.button === 2) { cancelRegionSelection(); return; }
         const cell = canvasToCell(gameCanvas, event.clientX, event.clientY);
         if (event.button !== 0 || state.regionSelection.pointerId !== null || !cell) return;
+        if (state.modeId === 'rule110' && state.regionSelection.action === 'delete' && cell.y !== ROWS - 1) return;
         Object.assign(state.regionSelection, { ready: false, pointerId: event.pointerId, start: cell, end: cell });
         updatePlayButtons();
         gameCanvas.setPointerCapture?.(event.pointerId);
@@ -1602,6 +1650,7 @@
       event.preventDefault();
       const cell = canvasToCell(gameCanvas, event.clientX, event.clientY);
       if (!cell) return;
+      if (state.modeId === 'rule110' && cell.y !== ROWS - 1) return;
       ensureHistory();
       const resumeForward = state.running && state.playDirection === 'forward';
       stopRunning();
@@ -1651,6 +1700,7 @@
 
   function setCell(x, y, value) {
     if (boardLocked()) return;
+    if (state.modeId === 'rule110' && y !== ROWS - 1) return;
     const index = y * COLS + x;
     const previous = state.grid[index];
     if (state.modeId === 'conway' && value > 0 && previous > 0) return;
@@ -1667,6 +1717,7 @@
   function paintGameLine(from, to, value) {
     let changed = false;
     drawCellLine(from, to, (x, y) => {
+      if (state.modeId === 'rule110' && y !== ROWS - 1) return;
       const index = y * COLS + x;
       const previous = state.grid[index];
       if (state.modeId === 'conway' && value > 0 && previous > 0) return;
@@ -1762,18 +1813,22 @@
   }
 
   // ===== 预设放置、翻转与渲染 =====
-  function getPresetEntries() {
-    const systemEntries = Object.entries(SYSTEM_PRESETS[state.modeId] || {}).map(([id, pattern]) => ({
+  function getPresetEntries(modeId = state.modeId) {
+    const systemEntries = Object.entries(SYSTEM_PRESETS[modeId] || {}).map(([id, pattern]) => ({
       ...pattern,
       key: `system:${id}`,
       type: 'system'
     }));
-    const customEntries = state.customPresets.filter((pattern) => (pattern.mode || 'conway') === state.modeId).map((pattern) => ({
+    const customEntries = state.customPresets.filter((pattern) => (pattern.mode || 'conway') === modeId).map((pattern) => ({
       ...pattern,
       key: `custom:${pattern.id}`,
       type: 'custom'
     }));
     return [...systemEntries, ...customEntries];
+  }
+
+  function getAllPresetEntries() {
+    return Object.keys(globalThis.CONWAY_AUTOMATA.modes).flatMap((modeId) => getPresetEntries(modeId));
   }
 
   function getTransformedPattern(entry) {
@@ -1800,19 +1855,24 @@
           ? [pattern.width - 1 - x, y] : [pattern.width - 1 - x, y, value])
       };
     }
-    if (operation === 'rotateCW') {
+    if (operation === 'rotateCW' || operation === 'rotateCCW') {
+      const clockwise = operation === 'rotateCW';
       return {
         ...pattern,
         width: pattern.height,
         height: pattern.width,
-        cells: pattern.cells.map(([x, y, value = 1]) => (pattern.mode || 'conway') === 'conway'
-          ? [pattern.height - 1 - y, x] : [pattern.height - 1 - y, x, value])
+        cells: pattern.cells.map(([x, y, value = 1]) => {
+          const rotated = clockwise ? [pattern.height - 1 - y, x] : [y, pattern.width - 1 - x];
+          if ((pattern.mode || 'conway') !== 'conway') rotated.push(value);
+          return rotated;
+        })
       };
     }
     return pattern;
   }
 
   function applyPresetTransform(entry, operation) {
+    if (entry.mode === 'rule110' && (operation === 'rotateCW' || operation === 'rotateCCW')) return;
     const transformed = transformPattern(getTransformedPattern(entry), operation);
     state.presetTransforms[entry.key] = {
       width: transformed.width,
@@ -1832,6 +1892,7 @@
       let targetX = originX + x;
       let targetY = originY + y;
 
+      if (state.modeId === 'rule110') targetY = ROWS - 1;
       if (state.boundary === 'wrap') {
         targetX = (targetX + COLS) % COLS;
         targetY = (targetY + ROWS) % ROWS;
@@ -1850,6 +1911,8 @@
 
   function bindPresetPointer(card, entry) {
     card.addEventListener('pointerdown', (event) => {
+      if (state.presetRename?.card === card) return;
+      if (event.button === 0) closePresetActionMenu();
       if (boardLocked()) return;
       if (event.target.closest('button')) return;
       if (event.button !== 0) return;
@@ -1928,13 +1991,35 @@
 
   function renderPresetLibrary() {
     closePresetActionMenu();
+    closePresetRename(false);
+    els.libraryHelp.textContent = DEFAULT_LIBRARY_HELP;
     els.presetLibrary.replaceChildren();
     const entries = getPresetEntries();
 
     entries.forEach((entry) => {
       const card = document.createElement('article');
       card.className = 'preset-card';
-      card.setAttribute('aria-label', `${entry.label}，只能拖拽到场地`);
+      card.setAttribute('aria-label', `${entry.label}，左键拖拽放置，右键打开菜单`);
+      card.setAttribute('role', 'group');
+      card.setAttribute('tabindex', '0');
+      card.setAttribute('aria-haspopup', 'menu');
+      card.setAttribute('aria-expanded', 'false');
+      card.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openPresetActionMenu(entry, card, { x: event.clientX, y: event.clientY });
+      });
+      card.addEventListener('keydown', (event) => {
+        if (state.presetRename?.card === card) return;
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          event.stopPropagation();
+          openPresetActionMenu(entry, card);
+        } else if (event.key === ' ' || event.key === 'Enter') {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      });
 
       const thumb = document.createElement('canvas');
       thumb.className = 'preset-thumb';
@@ -1953,23 +2038,9 @@
       kind.className = 'preset-kind';
       kind.textContent = entry.type === 'system' ? '系统' : '自定义';
 
-      const menuToggle = document.createElement('button');
-      menuToggle.type = 'button';
-      menuToggle.className = 'preset-menu-toggle';
-      menuToggle.textContent = '+';
-      menuToggle.title = `打开${entry.label}操作菜单`;
-      menuToggle.setAttribute('aria-label', `打开${entry.label}操作菜单`);
-      menuToggle.setAttribute('aria-haspopup', 'menu');
-      menuToggle.addEventListener('pointerdown', (event) => event.stopPropagation());
-      menuToggle.addEventListener('click', (event) => {
-        event.stopPropagation();
-        openPresetActionMenu(entry, menuToggle);
-      });
-
       const footer = document.createElement('div');
       footer.className = 'preset-card-footer';
       footer.append(name);
-      if (!state.presetSelectionMode) cardTop.append(menuToggle);
       if (entry.type === 'system') {
         const systemLabel = document.createElement('span');
         systemLabel.className = 'preset-system-label';
@@ -1979,42 +2050,25 @@
         cardTop.append(kind);
       }
 
-      if (state.presetSelectionMode) {
-        const selected = state.selectedPresetKeys.has(entry.key);
-        card.classList.add('is-selecting');
-        card.classList.toggle('is-selected', selected);
-        card.setAttribute('role', 'checkbox');
-        card.setAttribute('tabindex', '0');
-        card.setAttribute('aria-checked', selected ? 'true' : 'false');
-        card.setAttribute('aria-label', `选择${entry.label}`);
-
-        const check = document.createElement('span');
-        check.className = 'preset-check';
-        check.setAttribute('aria-hidden', 'true');
-        check.textContent = selected ? '✓' : '';
-
-        card.append(cardTop, thumb, check, footer);
-        bindPresetSelection(card, entry, check);
-      } else {
-        card.append(cardTop, thumb, footer);
-        bindPresetPointer(card, entry);
-      }
+      card.append(cardTop, thumb, footer);
+      bindPresetPointer(card, entry);
       els.presetLibrary.appendChild(card);
     });
   }
 
-  function closePresetActionMenu() {
+  function closePresetActionMenu(restoreFocus = false) {
     if (!state.presetMenu) return;
-    state.presetMenu.remove?.();
+    const menu = state.presetMenu;
+    const anchor = state.presetMenuButton;
     state.presetMenu = null;
     state.presetMenuButton = null;
+    anchor?.setAttribute('aria-expanded', 'false');
+    menu.remove?.();
+    if (restoreFocus && anchor?.isConnected !== false) anchor?.focus();
   }
 
-  function openPresetActionMenu(entry, anchor) {
-    if (state.presetMenuButton === anchor) {
-      closePresetActionMenu();
-      return;
-    }
+  function openPresetActionMenu(entry, anchor, position = null) {
+    if (modalOpen() || state.presetRename || state.drawing || state.editorDrawing || state.presetDrag) return;
     closePresetActionMenu();
 
     const menu = document.createElement('div');
@@ -2022,16 +2076,35 @@
     menu.setAttribute('role', 'menu');
     menu.setAttribute('aria-label', `${entry.label}操作`);
     menu.addEventListener('pointerdown', (event) => event.stopPropagation());
+    menu.addEventListener('contextmenu', (event) => { event.preventDefault(); event.stopPropagation(); });
+    menu.addEventListener('keydown', (event) => {
+      // 菜单内的空格、方向键等不应同时操作游戏。
+      event.stopPropagation();
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        closePresetActionMenu(true);
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        const items = Array.from(menu.children);
+        const current = items.indexOf(document.activeElement);
+        const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+          : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+        items[index]?.focus();
+      }
+    });
 
     const actions = [];
     if (entry.type === 'system') {
       actions.push({ label: '复制一份', action: () => duplicatePreset(entry) });
     } else {
-      actions.push({ label: '改名', action: () => openRenameModal(entry.id) });
+      actions.push({ label: '改名', action: () => openPresetRename(entry, anchor) });
       actions.push({ label: '删除', action: () => deletePreset(entry.id), danger: true });
     }
     actions.push({ label: '左右翻转', action: () => applyPresetTransform(entry, 'flipX') });
-    actions.push({ label: '顺时针旋转 90°', action: () => applyPresetTransform(entry, 'rotateCW') });
+    if (entry.mode !== 'rule110') {
+      actions.push({ label: '顺时针旋转 90°', action: () => applyPresetTransform(entry, 'rotateCW') });
+      actions.push({ label: '逆时针旋转 90°', action: () => applyPresetTransform(entry, 'rotateCCW') });
+    }
 
     actions.forEach(({ label, action, danger }) => {
       const button = document.createElement('button');
@@ -2041,43 +2114,31 @@
       button.setAttribute('role', 'menuitem');
       button.addEventListener('click', (event) => {
         event.stopPropagation();
-        closePresetActionMenu();
+        closePresetActionMenu(true);
         action();
       });
       menu.appendChild(button);
     });
 
     document.body.appendChild(menu);
-    const rect = anchor.getBoundingClientRect();
-    const menuWidth = 170;
-    const menuHeight = actions.length * 34 + 12;
     const viewportWidth = Number(window.innerWidth) || 1200;
     const viewportHeight = Number(window.innerHeight) || 800;
-    const left = Math.min(Math.max(8, rect.left), Math.max(8, viewportWidth - menuWidth - 8));
-    const top = rect.bottom + menuHeight + 8 <= viewportHeight ? rect.bottom + 4 : rect.top - menuHeight - 4;
+    menu.style.maxWidth = `${Math.max(0, viewportWidth - 16)}px`;
+    menu.style.maxHeight = `${Math.max(0, viewportHeight - 16)}px`;
+    const anchorRect = anchor.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const menuWidth = menuRect.width || 170;
+    const menuHeight = menuRect.height || actions.length * 34 + 12;
+    const desiredX = Number.isFinite(position?.x) ? position.x : anchorRect.left;
+    const desiredY = Number.isFinite(position?.y) ? position.y : anchorRect.bottom + 4;
+    const left = Math.min(Math.max(8, desiredX), Math.max(8, viewportWidth - menuWidth - 8));
+    const top = Math.min(Math.max(8, desiredY), Math.max(8, viewportHeight - menuHeight - 8));
     menu.style.left = `${left}px`;
-    menu.style.top = `${Math.max(8, top)}px`;
+    menu.style.top = `${top}px`;
     state.presetMenu = menu;
     state.presetMenuButton = anchor;
-  }
-
-  function bindPresetSelection(card, entry, check) {
-    const toggle = () => {
-      if (state.selectedPresetKeys.has(entry.key)) state.selectedPresetKeys.delete(entry.key);
-      else state.selectedPresetKeys.add(entry.key);
-      const selected = state.selectedPresetKeys.has(entry.key);
-      card.classList.toggle('is-selected', selected);
-      card.setAttribute('aria-checked', selected ? 'true' : 'false');
-      check.textContent = selected ? '✓' : '';
-      updateSelectControls();
-    };
-    card.addEventListener('click', toggle);
-    card.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        toggle();
-      }
-    });
+    anchor.setAttribute('aria-expanded', 'true');
+    menu.children[0]?.focus();
   }
 
   function renderPatternThumb(canvas, pattern) {
@@ -2122,9 +2183,11 @@
     const mode = preset?.mode || 'conway';
     const validState = (value) => mode === 'conway' ? value === 1
       : mode === 'wireworld' ? Number.isInteger(value) && value >= 1 && value <= 3
-        : mode === 'brain' ? value === 1 || value === 2 : false;
+        : mode === 'brain' ? value === 1 || value === 2
+          : mode === 'rule110' ? value === 1 : false;
     return preset && globalThis.CONWAY_AUTOMATA.modes[mode]
       && Number.isInteger(Number(preset.id)) && Number(preset.id) > 0 && Number(preset.width) > 0 && Number(preset.height) > 0 &&
+      (mode !== 'rule110' || Number(preset.height) === 1) &&
       Number(preset.width) <= COLS && Number(preset.height) <= ROWS && Array.isArray(preset.cells) && preset.cells.length > 0 &&
       preset.cells.every((cell) => Array.isArray(cell) && (cell.length === 2 || cell.length === 3)
         && Number.isInteger(Number(cell[0])) && Number.isInteger(Number(cell[1]))
@@ -2159,39 +2222,73 @@
   }
 
   // ===== 重命名自定义预设 =====
-  function openRenameModal(id) {
+  function openPresetRename(entry, card) {
+    const footer = card.querySelector('.preset-card-footer');
+    const name = footer.querySelector('.preset-name');
+    if (state.presetRename || !state.customPresets.some((item) => item.id === entry.id)) return;
     cancelRegionSelection();
     viewTools.clearKeys();
-    const preset = state.customPresets.find((item) => item.id === id);
-    if (!preset) return;
+    const input = document.createElement('input');
+    input.className = 'preset-rename-input';
+    input.type = 'text';
+    input.maxLength = MAX_PRESET_LABEL;
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.value = entry.label;
+    input.setAttribute('aria-label', '形状名称');
+    input.setAttribute('aria-describedby', 'presetRenameError');
+    const error = document.createElement('span');
+    error.id = 'presetRenameError';
+    error.className = 'preset-rename-error';
+    error.hidden = true;
+    error.setAttribute('role', 'alert');
 
-    state.renamingPresetId = id;
-    els.renameInput.value = preset.label;
-    setRenameError('');
-    els.renameModal.classList.add('is-open');
-    els.renameInput.focus();
-    els.renameInput.select?.();
+    input.addEventListener('keydown', (event) => {
+      event.stopPropagation();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter' || event.key === 'Escape') {
+        event.preventDefault();
+        if (event.key === 'Enter') saveRenamePreset();
+        else closePresetRename();
+      }
+    });
+    input.addEventListener('blur', () => {
+      if (state.presetRename?.input === input) closePresetRename(false);
+    });
+    state.presetRename = { entry, card, footer, name, input, error };
+    card.classList.add('is-renaming');
+    footer.append(input, error);
+    input.focus({ preventScroll: true });
+    input.select();
   }
 
-  function closeRenameModal() {
-    if (!els.renameModal.classList.contains('is-open')) return;
-    els.renameModal.classList.remove('is-open');
-    state.renamingPresetId = null;
-    setRenameError('');
+  function closePresetRename(restoreFocus = true) {
+    const draft = state.presetRename;
+    if (!draft) return;
+    state.presetRename = null;
+    draft.card.classList.remove('is-renaming');
+    draft.footer.replaceChildren(draft.name);
+    if (restoreFocus) draft.card.focus({ preventScroll: true });
   }
 
   function setRenameError(message) {
-    els.renameError.textContent = message;
+    const { error, input } = state.presetRename;
+    error.textContent = message;
+    error.hidden = false;
+    input.setAttribute('aria-invalid', 'true');
   }
 
   function saveRenamePreset() {
-    const preset = state.customPresets.find((item) => item.id === state.renamingPresetId);
+    const draft = state.presetRename;
+    if (!draft) return;
+    const { entry, card, input } = draft;
+    const preset = state.customPresets.find((item) => item.id === entry.id);
     if (!preset) {
-      closeRenameModal();
+      closePresetRename();
       return;
     }
 
-    const name = els.renameInput.value.trim().slice(0, MAX_PRESET_LABEL);
+    const name = input.value.trim().slice(0, MAX_PRESET_LABEL);
     if (!name) {
       setRenameError('名称不能为空');
       return;
@@ -2201,83 +2298,50 @@
       return;
     }
     if (name === preset.label) {
-      closeRenameModal();
+      closePresetRename();
       return;
     }
 
-    preset.label = name;
-    persistCustomPresets();
-    renderPresetLibrary();
-    closeRenameModal();
+    const updated = state.customPresets.map((item) => item === preset ? { ...item, label: name } : item);
+    if (!persistCustomPresets(updated)) {
+      setRenameError('无法保存名称，请重试');
+      return;
+    }
+    state.customPresets = updated;
+    entry.label = name;
+    draft.name.textContent = name;
+    draft.name.title = name;
+    card.setAttribute('aria-label', `${name}，左键拖拽放置，右键打开菜单`);
+    closePresetRename();
     showToast(`已改名为${name}`);
   }
 
   // ===== 预设导出与导入 =====
-  function enterPresetSelection() {
+  async function exportAllPresets() {
+    if (state.presetExportBusy) return false;
     cancelRegionSelection();
-    const entries = getPresetEntries();
-    if (!entries.length) {
-      showToast('预设库是空的，没有可导出的形状');
-      return;
+    closePresetActionMenu();
+    state.presetExportBusy = true;
+    els.exportPresetsButton.disabled = true;
+    try {
+      const entries = getAllPresetEntries();
+      if (!entries.length) throw new Error('预设库是空的，没有可导出的形状');
+      // 使用与导入相同的上限，避免生成本程序无法再导入的备份。
+      if (entries.length > MAX_IMPORT_PRESETS) throw new Error(`形状总数超过 ${MAX_IMPORT_PRESETS} 个，无法导出单个备份文件`);
+      const contents = buildPresetPayload(entries);
+      if (new TextEncoder().encode(contents).byteLength > MAX_IMPORT_BYTES) throw new Error('形状备份超过文件大小上限，无法导出');
+      // 原生分支保留实际保存路径、取消和错误提示。
+      if (canSaveWithDialog()) return await savePresetsWithDialog(entries, contents);
+      if (!downloadPresetFile(entries, contents)) return false;
+      showToast(`已导出全部游戏的 ${entries.length} 个形状`);
+      return true;
+    } catch (error) {
+      showToast(error?.message || '导出失败');
+      return false;
+    } finally {
+      state.presetExportBusy = false;
+      els.exportPresetsButton.disabled = false;
     }
-    state.presetSelectionMode = true;
-    state.selectedPresetKeys.clear();
-    els.presetIoRow.hidden = true;
-    els.presetSelectRow.hidden = false;
-    els.libraryHelp.textContent = SELECT_LIBRARY_HELP;
-    renderPresetLibrary();
-    updateSelectControls();
-    showToast('勾选要导出的形状，再点“导出所选”');
-  }
-
-  function exitPresetSelection(showMessage) {
-    if (!state.presetSelectionMode) return;
-    state.presetSelectionMode = false;
-    state.selectedPresetKeys.clear();
-    els.presetIoRow.hidden = false;
-    els.presetSelectRow.hidden = true;
-    els.libraryHelp.textContent = DEFAULT_LIBRARY_HELP;
-    renderPresetLibrary();
-    if (showMessage) showToast('已取消导出');
-  }
-
-  function updateSelectControls() {
-    const total = getPresetEntries().length;
-    const count = state.selectedPresetKeys.size;
-    els.exportSelectedButton.textContent = count ? `导出所选（${count}）` : '导出所选';
-    els.selectAllPresetsButton.textContent = count && count === total ? '全不选' : '全选';
-  }
-
-  function toggleSelectAllPresets() {
-    const entries = getPresetEntries();
-    const allSelected = entries.length > 0 && state.selectedPresetKeys.size === entries.length;
-    state.selectedPresetKeys.clear();
-    if (!allSelected) entries.forEach((entry) => state.selectedPresetKeys.add(entry.key));
-    renderPresetLibrary();
-    updateSelectControls();
-  }
-
-  function exportSelectedPresets() {
-    const entries = getPresetEntries().filter((entry) => state.selectedPresetKeys.has(entry.key));
-    if (!entries.length) {
-      showToast('请先勾选要导出的形状');
-      return;
-    }
-
-    const finish = () => exitPresetSelection(false);
-
-    // 桌面版走原生“另存为”对话框：WebView 自己的下载既不弹窗也不提示，用户找不到文件。
-    // 这条路径的提示由 savePresetsWithDialog 给出实际落盘路径，这里不再覆盖。
-    if (canSaveWithDialog()) {
-      savePresetsWithDialog(entries).then((saved) => {
-        if (saved) finish();
-      });
-      return;
-    }
-
-    if (!downloadPresetFile(entries)) return;
-    finish();
-    showToast(`已导出 ${entries.length} 个形状`);
   }
 
   function presetFileName() {
@@ -2297,7 +2361,7 @@
         cells: entry.cells.map(([x, y, value = 1]) => entry.mode === 'wireworld' || entry.mode === 'brain'
           ? [x, y, value] : [x, y])
       }))
-    }, null, 2);
+    });
   }
 
   function canSaveWithDialog() {
@@ -2305,11 +2369,11 @@
     return Boolean(globalThis.__TAURI__?.core?.invoke);
   }
 
-  function savePresetsWithDialog(entries) {
+  function savePresetsWithDialog(entries, contents = buildPresetPayload(entries)) {
     return globalThis.__TAURI__.core
       .invoke('export_presets_file', {
         fileName: presetFileName(),
-        contents: buildPresetPayload(entries)
+        contents
       })
       .then((savedPath) => {
         if (!savedPath) {
@@ -2326,13 +2390,13 @@
       });
   }
 
-  function downloadPresetFile(entries) {
+  function downloadPresetFile(entries, contents = buildPresetPayload(entries)) {
     if (typeof Blob !== 'function' || typeof URL.createObjectURL !== 'function') {
       showToast('当前环境不支持导出文件');
       return false;
     }
 
-    const blob = new Blob([buildPresetPayload(entries)], { type: 'application/json' });
+    const blob = new Blob([contents], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -2364,9 +2428,11 @@
         const result = mergeImportedPresets(String(reader.result));
         renderPresetLibrary();
         els.presetLibrary.scrollTop = els.presetLibrary.scrollHeight;
-        showToast(result.skipped
-          ? `已导入 ${result.count} 个预设，跳过 ${result.skipped} 个无效项`
-          : `已导入 ${result.count} 个预设`);
+        const details = [`已导入 ${result.count} 个预设`];
+        if (result.duplicates) details.push(`跳过 ${result.duplicates} 个重复项`);
+        if (result.skipped) details.push(`跳过 ${result.skipped} 个无效项`);
+        if (result.renamed) details.push(`${result.renamed} 个重名预设已加数字区分`);
+        showToast(details.join('，'));
       } catch (error) {
         showToast(error && error.message ? error.message : '导入失败');
       }
@@ -2411,7 +2477,8 @@
       if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0) return null;
       const validState = mode === 'conway' ? value === 1
         : mode === 'wireworld' ? Number.isInteger(value) && value >= 1 && value <= 3
-          : value === 1 || value === 2;
+          : mode === 'brain' ? value === 1 || value === 2
+            : mode === 'rule110' ? value === 1 : false;
       if (!validState) return null;
       unique.set(`${x},${y}`, mode === 'conway' ? [x, y] : [x, y, value]);
     }
@@ -2424,6 +2491,7 @@
     const width = Math.max(...normalized.map(([x]) => x)) + 1;
     const height = Math.max(...normalized.map(([, y]) => y)) + 1;
     if (width > COLS || height > ROWS) return null;
+    if (mode === 'rule110' && height !== 1) return null;
 
     normalized.sort((a, b) => (a[1] - b[1]) || (a[0] - b[0]));
     return { mode, width, height, cells: normalized };
@@ -2434,11 +2502,32 @@
     return text || `预设${fallbackId}`;
   }
 
+  function presetShapeKey(preset) {
+    const normalized = normalizeImportedPreset(preset);
+    if (!normalized) return null;
+    // 名称、编号、外围空白和原始坐标顺序都不影响形状身份。
+    return JSON.stringify([normalized.mode, normalized.cells.map(([x, y, value = 1]) => [x, y, value])]);
+  }
+
+  function uniqueImportedLabel(label, usedNames) {
+    if (!usedNames.has(label)) return label;
+    for (let number = 1; ; number += 1) {
+      const suffix = String(number);
+      const candidate = label.slice(0, MAX_PRESET_LABEL - suffix.length) + suffix;
+      if (!usedNames.has(candidate)) return candidate;
+    }
+  }
+
   function mergeImportedPresets(text) {
     const list = parsePresetFile(text);
+    const existing = getAllPresetEntries();
+    const knownShapes = new Set(existing.map(presetShapeKey).filter((key) => key !== null));
+    const usedNames = new Set(existing.map((preset) => preset.label));
     const used = new Set(state.customPresets.map((preset) => preset.id));
     const accepted = [];
     let skipped = 0;
+    let duplicates = 0;
+    let renamed = 0;
 
     list.forEach((entry) => {
       const pattern = normalizeImportedPreset(entry);
@@ -2446,13 +2535,23 @@
         skipped += 1;
         return;
       }
-      // 编号仍取当前最小可用值；名称沿用文件里的名字，缺失时才回退成“预设N”。
+      const key = presetShapeKey(pattern);
+      if (knownShapes.has(key)) {
+        duplicates += 1;
+        return;
+      }
+      // 只有实际新增的形状才占用编号和名称；同一文件中先出现的形状优先。
       let nextId = 1;
       while (used.has(nextId)) nextId += 1;
       used.add(nextId);
+      const originalLabel = normalizeImportedLabel(entry.label, nextId);
+      const label = uniqueImportedLabel(originalLabel, usedNames);
+      if (label !== originalLabel) renamed += 1;
+      knownShapes.add(key);
+      usedNames.add(label);
       accepted.push({
         id: nextId,
-        label: normalizeImportedLabel(entry.label, nextId),
+        label,
         mode: pattern.mode,
         width: pattern.width,
         height: pattern.height,
@@ -2460,12 +2559,13 @@
       });
     });
 
-    if (!accepted.length) throw new Error('文件里没有可导入的预设');
-
-    state.customPresets.push(...accepted);
-    state.customPresets.sort((a, b) => a.id - b.id);
-    persistCustomPresets();
-    return { count: accepted.length, skipped };
+    if (!accepted.length && !duplicates) throw new Error('文件里没有可导入的预设');
+    if (accepted.length) {
+      const candidate = [...state.customPresets, ...accepted].sort((a, b) => a.id - b.id);
+      if (!persistCustomPresets(candidate)) throw new Error('无法保存导入的预设，原预设库已保留');
+      state.customPresets = candidate;
+    }
+    return { count: accepted.length, skipped, duplicates, renamed };
   }
 
   // ===== 形状管理弹窗 =====
@@ -2486,13 +2586,18 @@
 
   function renderShapeManager() {
     els.shapeManagerList.replaceChildren();
+    els.shapeManagerHelp.textContent = state.modeId === 'rule110'
+      ? 'Rule 110 使用单行种子，二维编辑器不可用。可在场地框选单行另存；预设库菜单支持改名、删除和左右翻转。'
+      : '点形状卡片进入编辑器修改；系统预设不能直接修改，先“复制一份”就能自由改。';
 
-    const createCard = document.createElement('button');
-    createCard.type = 'button';
-    createCard.className = 'shape-manager-card is-new';
-    createCard.textContent = '＋ 新建空白形状';
-    createCard.addEventListener('click', openEditor);
-    els.shapeManagerList.appendChild(createCard);
+    if (state.modeId !== 'rule110') {
+      const createCard = document.createElement('button');
+      createCard.type = 'button';
+      createCard.className = 'shape-manager-card is-new';
+      createCard.textContent = '＋ 新建空白形状';
+      createCard.addEventListener('click', openEditor);
+      els.shapeManagerList.appendChild(createCard);
+    }
 
     getPresetEntries().forEach((entry) => {
       const card = document.createElement('article');
@@ -2502,6 +2607,11 @@
       card.setAttribute('aria-label', entry.type === 'system'
         ? `${entry.label}，系统预设，不能直接修改`
         : `修改${entry.label}`);
+      if (state.modeId === 'rule110') {
+        card.setAttribute('aria-label', `${entry.label}，单行种子，二维编辑器不可用`);
+        card.setAttribute('role', 'group');
+        card.setAttribute('tabindex', '-1');
+      }
 
       const thumb = document.createElement('canvas');
       thumb.className = 'shape-manager-thumb';
@@ -2534,6 +2644,10 @@
       card.append(thumb, top, copy);
 
       const activate = () => {
+        if (state.modeId === 'rule110') {
+          showToast('Rule 110 使用单行种子，不能打开二维形状编辑器');
+          return;
+        }
         if (entry.type === 'system') {
           showToast('系统预设不能直接修改，先“复制一份”再改');
           return;
@@ -2598,6 +2712,10 @@
   }
 
   function openEditor() {
+    if (state.modeId === 'rule110') {
+      showToast('Rule 110 使用单行种子，请通过框选或导入预设');
+      return;
+    }
     // 新建空白形状
     state.editorPresetId = null;
     resetEditorSize();
@@ -2610,6 +2728,10 @@
   }
 
   function openEditorForPreset(id) {
+    if (state.modeId === 'rule110') {
+      showToast('Rule 110 使用单行种子，不能打开二维形状编辑器');
+      return;
+    }
     const preset = state.customPresets.find((item) => item.id === id);
     if (!preset) return;
 
@@ -2889,6 +3011,14 @@
   }
 
   function handleKeydown(event) {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (state.presetMenu) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closePresetActionMenu(true);
+      }
+      return;
+    }
     if (state.regionSelection && event.key === 'Escape') {
       event.preventDefault();
       cancelRegionSelection();
@@ -2905,16 +3035,8 @@
       cancelReplayImport(); return;
     }
     if (event.key === 'Escape') {
-      if (state.presetMenu) {
-        closePresetActionMenu();
-        return;
-      }
       if (els.mutationModal.classList.contains('is-open')) {
         cancelMutationSettings();
-        return;
-      }
-      if (els.renameModal.classList.contains('is-open')) {
-        closeRenameModal();
         return;
       }
       if (els.shapeManagerModal.classList.contains('is-open')) {
@@ -2923,10 +3045,6 @@
       }
       if (els.editorModal.classList.contains('is-open')) {
         closeEditor();
-        return;
-      }
-      if (state.presetSelectionMode) {
-        exitPresetSelection(true);
         return;
       }
     }
@@ -2943,7 +3061,7 @@
         els.modeCards[next].focus();
         return;
       }
-      if (['1', '2', '3'].includes(event.key)) {
+      if (/^[1-4]$/.test(event.key)) {
         const card = els.modeCards[Number(event.key) - 1];
         if (card) { event.preventDefault(); selectMode(card.dataset.mode); }
         return;
@@ -2956,12 +3074,25 @@
       return;
     }
 
-    // 弹窗打开期间只允许编辑参数，游戏快捷键不会改变场地或播放状态。
-    if (modalOpen()) return;
-
     const tag = event.target?.tagName;
     const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target?.isContentEditable;
-    if (isEditable) return;
+    if (isEditable || state.presetRename) return;
+    const blocked = modalOpen();
+    const editorOpen = els.editorModal.classList.contains('is-open');
+    if ((!blocked || editorOpen) && !state.replayIoBusy && !state.modeSwitchPending
+      && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && /^[0-9]$/.test(event.key)) {
+      const brush = getBrushes()[Number(event.key) - 1];
+      if (event.key === '0' || brush) {
+        event.preventDefault();
+        if (!event.repeat && !state.drawing && !state.editorDrawing && !state.presetDrag && !state.regionSelection) {
+          if (brush) setBrush(brush.value);
+          else toggleLineDrawing();
+        }
+      }
+      return;
+    }
+    // 编辑器仅接收笔刷快捷键，其他弹窗不接收游戏快捷键。
+    if (blocked) return;
     if (viewTools.handleKeydown(event)) return;
     if (state.regionSelection) {
       if (event.code === 'Space' || ['arrowleft', 'arrowright', 'n', 'r', 'c'].includes(event.key.toLowerCase())) event.preventDefault();
